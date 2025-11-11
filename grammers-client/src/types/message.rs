@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "fs")]
 use std::{io, path::Path};
+#[cfg(feature = "fs")]
+use std::io::{BufReader, Cursor};
 
 /// Represents a Telegram message, which includes text messages, messages with media, and service
 /// messages.
@@ -730,6 +732,23 @@ impl Message {
             self.client.download_media(&media, path).await.map(|_| true)
         } else {
             Ok(false)
+        }
+    }
+
+    /// Download up to 512 KiB of the message media if applicable.
+    ///
+    /// Returns `Some` with a buffered reader when media is present, or `None` otherwise.
+    ///
+    /// Shorthand for `Client::download_media_header`.
+    #[cfg(feature = "fs")]
+    pub async fn download_media_header(
+        &self,
+    ) -> Result<Option<BufReader<Cursor<Vec<u8>>>>, io::Error> {
+        // TODO probably encode failed download in error
+        if let Some(media) = self.media() {
+            self.client.download_media_header(&media).await.map(Some)
+        } else {
+            Ok(None)
         }
     }
 

@@ -15,7 +15,7 @@
 
 #![allow(deprecated)]
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::{env, io};
@@ -26,7 +26,7 @@ use grammers_session::storages::TlSession;
 use mime::Mime;
 use mime_guess::mime;
 use simple_logger::SimpleLogger;
-use tokio::runtime;
+use tokio::{fs, runtime};
 
 use grammers_client::types::Media::{self, Contact, Document, Photo, Sticker};
 
@@ -107,10 +107,23 @@ async fn async_main() -> Result<()> {
                 &msg.id().to_string(),
                 get_file_extension(&media)
             );
-            client
-                .download_media(&media, &Path::new(dest.as_str()))
+            let mut reader = client
+                .download_media(&media)
                 .await
                 .expect("Error downloading message");
+            let mut buffer = Vec::new();
+            reader
+                .read_to_end(&mut buffer)
+                .expect("Failed to read downloaded media");
+            let dest_path = Path::new(&dest);
+            if let Some(parent) = dest_path.parent() {
+                fs::create_dir_all(parent)
+                    .await
+                    .expect("Failed to create target directory");
+            }
+            fs::write(dest_path, &buffer)
+                .await
+                .expect("Failed to write downloaded media");
         }
     }
 

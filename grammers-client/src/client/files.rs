@@ -13,15 +13,18 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use grammers_mtsender::InvocationError;
 use grammers_tl_types as tl;
 use std::mem;
+#[cfg(feature = "fs")]
+use std::path::Path;
 use std::sync::Arc;
 use tokio::{
     io::{self, AsyncRead, AsyncReadExt},
     sync::Mutex as AsyncMutex,
 };
 
+
 #[cfg(feature = "fs")]
 use {
-    std::{io::SeekFrom, path::Path},
+    std::io::{BufReader, Cursor, SeekFrom},
     tokio::{
         fs,
         io::{AsyncSeekExt, AsyncWriteExt},
@@ -31,6 +34,7 @@ use {
 
 pub const MIN_CHUNK_SIZE: i32 = 4 * 1024;
 pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
+pub const MAX_DOWNLOAD_SIZE: usize = 512 * 1024;
 const FILE_MIGRATE_ERROR: i32 = 303;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
 const WORKER_COUNT: usize = 4;
@@ -235,6 +239,69 @@ impl Client {
         }
 
         Ok(())
+    }
+
+
+    /// Downloads up to 512 KiB of the provided media into memory.
+    ///
+    /// This is a small wrapper around [`Client::iter_download`] for the common case of
+    /// wanting quick, in-memory access to media contents without writing them to disk.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::io::Read;
+    /// # async fn f(downloadable: grammers_client::types::Media, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// let mut reader = client.download_media(&downloadable).await?;
+    /// let mut buffer = Vec::new();
+    /// reader.read_to_end(&mut buffer)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "fs")]
+    pub async fn download_media_header<D: Downloadable>(
+        &self,
+        downloadable: &D,
+    ) -> Result<BufReader<Cursor<Vec<u8>>>, io::Error> {
+        // Concurrent downloader
+        // if let Some((location, size)) = downloadable
+        //     .to_raw_input_location()
+        //     .zip(downloadable.size())
+        // {
+        //     if size > BIG_FILE_SIZE {
+        //         return self
+        //             .download_media_concurrent(location, size, path, WORKER_COUNT)
+        //             .await;
+        //     }
+        // }
+
+        let mut download = self.iter_download(downloadable);
+        Client::load_header(&mut download).await
+    }
+
+    #[cfg(feature = "fs")]
+    async fn load_header(download: &mut DownloadIter) -> Result<BufReader<Cursor<Vec<u8>>>, io::Error> {
+        let mut buffer = Vec::with_capacity(MAX_DOWNLOAD_SIZE);
+
+        while buffer.len() < MAX_DOWNLOAD_SIZE {
+            let Some(chunk) = download
+                .next()
+                .await
+                .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?
+            else {
+                break;
+            };
+
+            let remaining = MAX_DOWNLOAD_SIZE - buffer.len();
+            if chunk.len() > remaining {
+                buffer.extend_from_slice(&chunk[..remaining]);
+                break;
+            }
+
+            buffer.extend_from_slice(&chunk);
+        }
+
+        Ok(BufReader::new(Cursor::new(buffer)))
     }
 
     /// Downloads a `Document` to specified path using multiple connections
